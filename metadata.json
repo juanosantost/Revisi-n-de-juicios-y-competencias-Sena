@@ -1,0 +1,6 @@
+{
+  "name": "JE Análisis Sena",
+  "description": "Sistema de análisis y cruce de datos de juicios evaluativos, instructores y competencias SENA",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

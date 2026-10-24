@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400" width="100%" height="100%">
+  <!-- SENA Official Green Background or Transparent with Official Green #39A900 -->
+  <g fill="#39A900">
+    <!-- Head Circle -->
+    <circle cx="200" cy="72" r="28" />
+    
+    <!-- Torso and Open Arms (Human figure) -->
+    <path d="M 200,115 C 175,115 130,135 105,170 C 120,170 145,158 170,150 C 185,145 195,145 200,145 C 205,145 215,145 230,150 C 255,158 280,170 295,170 C 270,135 225,115 200,115 Z" />
+    
+    <!-- Left Wing Arc -->
+    <path d="M 120,185 C 80,210 55,250 50,290 C 70,285 95,270 120,250 C 145,230 165,210 175,198 C 160,192 140,188 120,185 Z" />
+    
+    <!-- Right Wing Arc -->
+    <path d="M 280,185 C 320,210 345,250 350,290 C 330,285 305,270 280,250 C 255,230 235,210 225,198 C 240,192 260,188 280,185 Z" />
+    
+    <!-- Outer Gear Arc Loop -->
+    <path d="M 100,310 C 130,345 165,360 200,360 C 235,360 270,345 300,310 C 280,318 245,328 200,328 C 155,328 120,318 100,310 Z" />
+
+    <!-- SENA Text -->
+    <text x="200" y="275" font-family="'Arial Black', 'Helvetica Neue', sans-serif" font-weight="900" font-size="62" text-anchor="middle" letter-spacing="3" fill="#39A900">SENA</text>
+  </g>
+</svg>
