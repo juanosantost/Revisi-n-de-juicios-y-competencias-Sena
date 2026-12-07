@@ -5,6 +5,7 @@ import { StudentAnalysis } from './components/StudentAnalysis';
 import { CompetencyAnalysis } from './components/CompetencyAnalysis';
 import { InstructorAnalysis } from './components/InstructorAnalysis';
 import { AnalyzedFicha } from './types/sena';
+import { analyzeSenaFicha } from './utils/senaAnalyzer';
 
 export default function App() {
   const [activeTab, setActiveTab] = useState<
@@ -18,7 +19,28 @@ export default function App() {
       if (saved) {
         const parsed = JSON.parse(saved);
         if (Array.isArray(parsed) && parsed.length > 0) {
-          return parsed;
+          // Re-analyze persisted fichas that store raw records so fixes to competency
+          // deduplication and instructor matching apply immediately without re-uploading.
+          return parsed.map((f: AnalyzedFicha) => {
+            if (
+              f.metadataJuicios &&
+              Array.isArray(f.juiciosRecords) &&
+              f.juiciosRecords.length > 0
+            ) {
+              const reAnalyzed = analyzeSenaFicha(
+                f.metadataJuicios,
+                f.juiciosRecords,
+                f.metadataInstructores,
+                f.instructorRecords || [],
+                f.pdfDurations || []
+              );
+              reAnalyzed.id = f.id;
+              reAnalyzed.createdAt = f.createdAt || reAnalyzed.createdAt;
+              reAnalyzed.hasPdfFile = Boolean(f.hasPdfFile);
+              return reAnalyzed;
+            }
+            return f;
+          });
         }
       }
     } catch (e) {

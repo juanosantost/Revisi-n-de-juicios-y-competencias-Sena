@@ -14,7 +14,12 @@ import {
   FileText,
 } from 'lucide-react';
 import { AnalyzedFicha, StudentOutcomeMatch } from '../types/sena';
-import { findCompetencyDuration } from '../utils/senaCurriculumCatalog';
+import { findCompetencyDuration, getCatalogForProgram } from '../utils/senaCurriculumCatalog';
+import {
+  competenciesMatch,
+  findMatchingCompetencyKey,
+  deduplicateInstructorNames,
+} from '../utils/competencyMatcher';
 
 interface StudentAnalysisProps {
   ficha: AnalyzedFicha | undefined;
@@ -71,17 +76,27 @@ export const StudentAnalysis: React.FC<StudentAnalysisProps> = ({ ficha }) => {
     ? ficha.studentSummaries.find((s) => s.numeroDocumento === selectedStudentDoc) || null
     : null;
 
-  // Group selected student outcomes by Competencia
+  // Group selected student outcomes by Competencia using unified normalization
   const groupedCompetencies = useMemo(() => {
     if (!selectedStudent) return [];
+
+    const matchingCatalog = [...(ficha.pdfDurations || [])];
+    const fallbackCatalog = getCatalogForProgram(ficha.codigoPrograma || ficha.denominacionPrograma);
+    for (const item of fallbackCatalog) {
+      if (!matchingCatalog.some((c) => c.codigo && c.codigo === item.codigo)) {
+        matchingCatalog.push(item);
+      }
+    }
 
     const map = new Map<string, StudentOutcomeMatch[]>();
     for (const outcome of selectedStudent.outcomes) {
       const comp = outcome.competencia || 'Competencia General / Sin Nombre';
-      if (!map.has(comp)) {
-        map.set(comp, []);
+      const existingKey = findMatchingCompetencyKey(map.keys(), comp, matchingCatalog);
+      const targetKey = existingKey || comp;
+      if (!map.has(targetKey)) {
+        map.set(targetKey, []);
       }
-      map.get(comp)!.push(outcome);
+      map.get(targetKey)!.push(outcome);
     }
 
     return Array.from(map.entries()).map(([competencia, outcomes]) => {
@@ -96,35 +111,39 @@ export const StudentAnalysis: React.FC<StudentAnalysisProps> = ({ ficha }) => {
           o.juicioEvaluacion !== 'DEFICIENTE'
       ).length;
 
+      const compSummary = ficha.competencySummaries.find((cs) =>
+        competenciesMatch(cs.nombreCompetencia, competencia, matchingCatalog)
+      );
+
       const instMatch = outcomes.find(
         (o) => o.instructorProgramado && o.instructorProgramado !== 'No asignado'
       );
 
-      const compSummary = ficha.competencySummaries.find(
-        (cs) =>
-          cs.nombreCompetencia.toLowerCase().trim() === competencia.toLowerCase().trim() ||
-          competencia.toLowerCase().includes(cs.nombreCompetencia.toLowerCase().trim()) ||
-          cs.nombreCompetencia.toLowerCase().includes(competencia.toLowerCase().trim())
-      );
+      const summaryInstNames = compSummary
+        ? deduplicateInstructorNames(compSummary.instructoresAsignados.map((i) => i.nombreInstructor))
+        : [];
+      const instructorProgramado =
+        instMatch?.instructorProgramado ||
+        (summaryInstNames.length > 0 ? summaryInstNames.join(', ') : undefined);
 
       return {
-        competencia,
+        competencia: compSummary?.nombreCompetencia || competencia,
         outcomes,
         aprobados,
         deficientes,
         pendientes,
         total: outcomes.length,
         porcentaje: Math.round((aprobados / (outcomes.length || 1)) * 100),
-        instructorProgramado: instMatch?.instructorProgramado,
-        fechaInicioProg: instMatch?.fechaInicioProgramacion,
-        fechaFinProg: instMatch?.fechaFinProgramacion,
+        instructorProgramado,
+        fechaInicioProg: instMatch?.fechaInicioProgramacion || compSummary?.instructoresAsignados[0]?.fechaInicio,
+        fechaFinProg: instMatch?.fechaFinProgramacion || compSummary?.instructoresAsignados[0]?.fechaFin,
         horasPdf:
           compSummary?.duracionHorasEstimadaPDF ||
           findCompetencyDuration(competencia, ficha.pdfDurations, ficha.codigoPrograma),
         horasProg: compSummary?.totalHorasProgramadasInstructores,
       };
     });
-  }, [selectedStudent, ficha.competencySummaries]);
+  }, [selectedStudent, ficha.competencySummaries, ficha.pdfDurations, ficha.codigoPrograma, ficha.denominacionPrograma]);
 
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">

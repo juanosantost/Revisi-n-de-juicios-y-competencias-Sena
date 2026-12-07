@@ -17,7 +17,8 @@ import {
 } from 'lucide-react';
 import { AnalyzedFicha, StudentOutcomeMatch, StudentSummary } from '../types/sena';
 import { summarizeCompetencia, summarizeOutcome } from '../utils/textUtils';
-import { findCompetencyDuration } from '../utils/senaCurriculumCatalog';
+import { findCompetencyDuration, getCatalogForProgram } from '../utils/senaCurriculumCatalog';
+import { competenciesMatch, deduplicateInstructorNames } from '../utils/competencyMatcher';
 
 interface CompetencyAnalysisProps {
   ficha: AnalyzedFicha | undefined;
@@ -76,26 +77,32 @@ export const CompetencyAnalysis: React.FC<CompetencyAnalysisProps> = ({ ficha })
     );
   }, [ficha]);
 
-  if (!ficha) {
-    return (
-      <div className="max-w-7xl mx-auto px-4 py-12 text-center text-slate-500 text-sm">
-        Seleccione una Ficha en el menú superior para ver la tabla de cruce por competencias.
-      </div>
-    );
-  }
+  const matchingCatalog = useMemo(() => {
+    if (!ficha) return [];
+    const combined = [...(ficha.pdfDurations || [])];
+    const fallback = getCatalogForProgram(ficha.codigoPrograma || ficha.denominacionPrograma);
+    for (const item of fallback) {
+      if (!combined.some((c) => c.codigo && c.codigo === item.codigo)) {
+        combined.push(item);
+      }
+    }
+    return combined;
+  }, [ficha]);
 
   // Filter competencies to display
   const activeCompetencies = useMemo(() => {
+    if (!ficha) return [];
     if (selectedCompFilter === 'ALL') {
       return ficha.competencySummaries;
     }
     return ficha.competencySummaries.filter(
       (c) => c.nombreCompetencia === selectedCompFilter
     );
-  }, [ficha.competencySummaries, selectedCompFilter]);
+  }, [ficha, selectedCompFilter]);
 
   // Filter students
   const filteredStudents = useMemo(() => {
+    if (!ficha) return [];
     return ficha.studentSummaries.filter((student) => {
       const q = searchQuery.toLowerCase().trim();
       const matchesSearch =
@@ -113,22 +120,24 @@ export const CompetencyAnalysis: React.FC<CompetencyAnalysisProps> = ({ ficha })
       }
       return true;
     });
-  }, [ficha.studentSummaries, searchQuery, statusFilter]);
+  }, [ficha, searchQuery, statusFilter]);
+
+  if (!ficha) {
+    return (
+      <div className="max-w-7xl mx-auto px-4 py-12 text-center text-slate-500 text-sm">
+        Seleccione una Ficha en el menú superior para ver la tabla de cruce por competencias.
+      </div>
+    );
+  }
 
   // Helper to match outcomes for a learner and a competency
   const getOutcomesForComp = (
     student: StudentSummary,
     compName: string
   ): StudentOutcomeMatch[] => {
-    const normTarget = compName.toLowerCase().trim();
-    return student.outcomes.filter((o) => {
-      const oComp = (o.competencia || '').toLowerCase().trim();
-      return (
-        oComp === normTarget ||
-        oComp.includes(normTarget) ||
-        normTarget.includes(oComp)
-      );
-    });
+    return student.outcomes.filter((o) =>
+      competenciesMatch(o.competencia || '', compName, matchingCatalog)
+    );
   };
 
   return (
@@ -371,9 +380,34 @@ export const CompetencyAnalysis: React.FC<CompetencyAnalysisProps> = ({ ficha })
                 {/* Columns: Competencies with Accordion Header (Name on top, 3-metric row below, collapsible details) */}
                 {activeCompetencies.map((comp, compIdx) => {
                   const sumComp = summarizeCompetencia(comp.nombreCompetencia, 55);
+                  const assignedNames = deduplicateInstructorNames(
+                    comp.instructoresAsignados.map((i) => i.nombreInstructor)
+                  );
+                  // Fallback to programmed instructor matched on student outcomes if needed (e.g. legacy saved ficha)
+                  const fallbackNames =
+                    assignedNames.length === 0
+                      ? deduplicateInstructorNames(
+                          ficha.studentSummaries.flatMap((s) =>
+                            s.outcomes
+                              .filter(
+                                (o) =>
+                                  o.instructorProgramado &&
+                                  o.instructorProgramado !== 'No asignado' &&
+                                  competenciesMatch(
+                                    o.competencia || '',
+                                    comp.nombreCompetencia,
+                                    matchingCatalog
+                                  )
+                              )
+                              .map((o) => o.instructorProgramado!)
+                          )
+                        )
+                      : [];
+                  const resolvedInstructors =
+                    assignedNames.length > 0 ? assignedNames : fallbackNames;
                   const instProg =
-                    comp.instructoresAsignados.length > 0
-                      ? comp.instructoresAsignados.map((i) => i.nombreInstructor).join(', ')
+                    resolvedInstructors.length > 0
+                      ? resolvedInstructors.join(', ')
                       : 'Sin instructor asignado';
                   const horasProg = comp.totalHorasProgramadasInstructores;
                   const horasPdf =

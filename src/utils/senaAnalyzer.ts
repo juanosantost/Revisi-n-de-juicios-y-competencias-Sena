@@ -11,8 +11,14 @@ import {
   InstructorSummary,
 } from '../types/sena';
 import { calculateEtapaPracticaDate } from './dateUtils';
-import { sanitizeText, sanitizeHours } from './textUtils';
-import { findCompetencyDuration } from './senaCurriculumCatalog';
+import { sanitizeText } from './textUtils';
+import { findCompetencyDuration, getCatalogForProgram } from './senaCurriculumCatalog';
+import {
+  competenciesMatch,
+  findMatchingCompetencyKey,
+  pickCanonicalCompetencyName,
+  deduplicateInstructorNames,
+} from './competencyMatcher';
 
 /**
  * Main cross-analyzer function for JE Análisis Sena
@@ -36,6 +42,21 @@ export function analyzeSenaFicha(
   const fechaInicio = juiciosMeta.fechaInicio || instructoresMeta?.fechaInicioFicha || '';
   const fechaFin = juiciosMeta.fechaFin || instructoresMeta?.fechaFinFicha || '';
   const fechaInicioEtapaPractica = calculateEtapaPracticaDate(fechaFin);
+
+  // Build combined curriculum catalog entries for catalog-assisted competency code resolution
+  const programIdentifier =
+    juiciosMeta.codigoPrograma ||
+    juiciosMeta.denominacionPrograma ||
+    instructoresMeta?.codigoFicha ||
+    instructoresMeta?.nombrePrograma ||
+    '';
+  const matchingCatalog: CompetenciaDuracionPDF[] = [...pdfDurations];
+  const fallbackCatalog = getCatalogForProgram(programIdentifier);
+  for (const item of fallbackCatalog) {
+    if (!matchingCatalog.some((c) => c.codigo && c.codigo === item.codigo)) {
+      matchingCatalog.push(item);
+    }
+  }
 
   // 1. Group records by UNIQUE Student (Document Number or Full Name)
   const getStudentKey = (rec: JuicioEvaluativoRecord): string => {
@@ -103,20 +124,24 @@ export function analyzeSenaFicha(
         pendientes++;
       }
 
-      // Match with instructor programmed for this competency
-      const compNorm = rec.competencia.toLowerCase().trim();
-      const matchedInst = instructorRecords.find(
-        (inst) => inst.competencia.toLowerCase().trim() === compNorm ||
-                  compNorm.includes(inst.competencia.toLowerCase().trim()) ||
-                  inst.competencia.toLowerCase().trim().includes(compNorm)
+      // Match with all instructor rows programmed for this competency (same matcher used in matrix)
+      const matchedInsts = instructorRecords.filter((inst) =>
+        competenciesMatch(rec.competencia, inst.competencia, matchingCatalog)
       );
+      const uniqueInstNames = deduplicateInstructorNames(
+        matchedInsts.map((inst) => `${inst.nombreInstructor} ${inst.apellidoInstructor}`.trim())
+      );
+      const matchedInst = matchedInsts[0];
 
       let alerta: string | undefined = undefined;
-      if (matchedInst) {
+      if (matchedInsts.length > 0) {
         const funcName = (rec.funcionarioRegistro || '').toLowerCase();
+        const matchesAnyProgrammed = matchedInsts.some((inst) =>
+          funcName.includes(inst.nombreInstructor.toLowerCase())
+        );
 
-        if (funcName && !funcName.includes(matchedInst.nombreInstructor.toLowerCase())) {
-          alerta = `Juicio registrado por ${rec.funcionarioRegistro} (Instructor programado: ${matchedInst.nombreInstructor} ${matchedInst.apellidoInstructor})`;
+        if (funcName && !matchesAnyProgrammed) {
+          alerta = `Juicio registrado por ${rec.funcionarioRegistro} (Instructor programado: ${uniqueInstNames.join(', ')})`;
         }
       } else if (instructorRecords.length > 0) {
         alerta = 'No se encontró instructor programado en el reporte de instructores para esta competencia.';
@@ -126,17 +151,18 @@ export function analyzeSenaFicha(
         alerta = (alerta ? alerta + ' | ' : '') + 'Resultado pendiente con fecha asignada';
       }
 
+      const startDates = matchedInsts.map((i) => i.fechaInicioProgramacion).filter(Boolean).sort();
+      const endDates = matchedInsts.map((i) => i.fechaFinProgramacion).filter(Boolean).sort();
+
       return {
         competencia: rec.competencia,
         resultadoAprendizaje: rec.resultadoAprendizaje,
         juicioEvaluacion: normJuicio,
         fechaHoraJuicio: rec.fechaHoraJuicio,
         funcionarioRegistro: rec.funcionarioRegistro,
-        instructorProgramado: matchedInst
-          ? `${matchedInst.nombreInstructor} ${matchedInst.apellidoInstructor}`
-          : undefined,
-        fechaInicioProgramacion: matchedInst?.fechaInicioProgramacion,
-        fechaFinProgramacion: matchedInst?.fechaFinProgramacion,
+        instructorProgramado: uniqueInstNames.length > 0 ? uniqueInstNames.join(', ') : undefined,
+        fechaInicioProgramacion: startDates[0] || matchedInst?.fechaInicioProgramacion,
+        fechaFinProgramacion: endDates[endDates.length - 1] || matchedInst?.fechaFinProgramacion,
         alerta,
       };
     });
@@ -158,50 +184,57 @@ export function analyzeSenaFicha(
     });
   });
 
-  // 2. Group records by Competency
-  const compMap = new Map<string, { juicios: JuicioEvaluativoRecord[]; insts: InstructorRecord[] }>();
+  // 2. Group records by Competency using unified semantic/code matching (prevents duplicates & unlinked instructors)
+  const compGroups: Array<{
+    canonicalName: string;
+    juicios: JuicioEvaluativoRecord[];
+    insts: InstructorRecord[];
+  }> = [];
+
+  const findOrCreateGroup = (rawCompName: string) => {
+    const cleanName = sanitizeText(rawCompName);
+    const existing = compGroups.find((g) =>
+      competenciesMatch(g.canonicalName, cleanName, matchingCatalog)
+    );
+    if (existing) {
+      existing.canonicalName = pickCanonicalCompetencyName(existing.canonicalName, cleanName);
+      return existing;
+    }
+    const created = { canonicalName: cleanName, juicios: [], insts: [] };
+    compGroups.push(created);
+    return created;
+  };
 
   // Add competencies from juicios
   juiciosRecords.forEach((j) => {
-    const compName = j.competencia.trim() || 'Competencia General';
-    if (!compMap.has(compName)) {
-      compMap.set(compName, { juicios: [], insts: [] });
-    }
-    compMap.get(compName)!.juicios.push(j);
+    const compName = sanitizeText(j.competencia) || 'Competencia General';
+    const group = findOrCreateGroup(compName);
+    group.juicios.push(j);
   });
 
-  // Add competencies from instructors
+  // Add competencies from instructors (merged into matching juicios group whenever possible)
   instructorRecords.forEach((inst) => {
-    const compName = inst.competencia.trim();
+    const compName = sanitizeText(inst.competencia);
     if (!compName) return;
-
-    // Find existing key or add
-    let existingKey = Array.from(compMap.keys()).find(
-      (k) => k.toLowerCase() === compName.toLowerCase()
-    );
-
-    if (!existingKey) {
-      existingKey = compName;
-      compMap.set(existingKey, { juicios: [], insts: [] });
-    }
-    compMap.get(existingKey)!.insts.push(inst);
+    const group = findOrCreateGroup(compName);
+    group.insts.push(inst);
   });
 
   const competencySummaries: CompetencySummary[] = [];
 
-  compMap.forEach((data, compName) => {
+  compGroups.forEach((data) => {
+    const compName = data.canonicalName;
     // Find PDF duration match by code, containment, or catalog fallback
-    const programIdentifier =
-      juiciosMeta.codigoPrograma ||
-      juiciosMeta.denominacionPrograma ||
-      instructoresMeta?.codigoFicha ||
-      instructoresMeta?.nombrePrograma ||
-      '122901';
-
-    const duracionPdf = findCompetencyDuration(compName, pdfDurations, programIdentifier);
+    const duracionPdf = findCompetencyDuration(
+      compName,
+      pdfDurations,
+      programIdentifier || '122901'
+    );
 
     const totalHorasProgramadas = data.insts.reduce((acc, i) => acc + (i.horasProgramadas || 0), 0);
-    const uniqueRAs = new Set(data.juicios.map((j) => j.resultadoAprendizaje)).size;
+    const uniqueRAs = new Set(
+      data.juicios.map((j) => sanitizeText(j.resultadoAprendizaje).toLowerCase()).filter(Boolean)
+    ).size;
 
     let aprobadosCount = 0;
     let deficientesCount = 0;
@@ -241,7 +274,7 @@ export function analyzeSenaFicha(
       duracionHorasEstimadaPDF: duracionPdf,
       totalHorasProgramadasInstructores: totalHorasProgramadas,
       instructoresAsignados,
-      resultadosAprendizajeCount: uniqueRAs || 1,
+      resultadosAprendizajeCount: uniqueRAs,
       totalEvaluaciones: totalEvals,
       aprobadosCount,
       deficientesCount,
@@ -285,9 +318,18 @@ export function analyzeSenaFicha(
       (i) => `${i.nombreInstructor} ${i.apellidoInstructor}`.trim().toLowerCase() === nameKey.toLowerCase()
     );
 
-    const competenciasProgramadas = Array.from(
-      new Set(instRecordsForName.map((i) => i.competencia).filter(Boolean))
-    );
+    const competenciasProgramadas: string[] = [];
+    for (const rec of instRecordsForName) {
+      if (!rec.competencia) continue;
+      const existing = findMatchingCompetencyKey(
+        competenciasProgramadas,
+        rec.competencia,
+        matchingCatalog
+      );
+      if (!existing) {
+        competenciasProgramadas.push(sanitizeText(rec.competencia));
+      }
+    }
 
     const totalHorasProgramadas = instRecordsForName.reduce(
       (acc, i) => acc + (i.horasProgramadas || 0),
